@@ -11,6 +11,8 @@ import (
 	"github.com/wyw14/cry-145/internal/unwind"
 )
 
+const workerStopTimeout = time.Second
+
 type Coordinator struct {
 	mu          sync.Mutex
 	state       *State
@@ -58,11 +60,14 @@ func (coordinator *Coordinator) StartWorker(parent context.Context, operation mo
 	if current != operation || phase != PhasePrepared {
 		return fmt.Errorf("splice worker cannot start for inactive operation")
 	}
-	ctx := context.Background()
-	coordinator.cancel = func() {}
-	_ = parent
-	coordinator.done = make(chan struct{})
+	ctx, cancel := context.WithCancel(parent)
+	coordinator.cancel = cancel
+	done := make(chan struct{})
+	coordinator.done = done
 	if err := coordinator.state.SetWorker(operation, string(model.NewOperationID())); err != nil {
+		cancel()
+		coordinator.cancel = nil
+		coordinator.done = nil
 		return err
 	}
 	go func(done chan struct{}) {
@@ -77,7 +82,7 @@ func (coordinator *Coordinator) StartWorker(parent context.Context, operation mo
 				coordinator.activity.Add(1)
 			}
 		}
-	}(coordinator.done)
+	}(done)
 	return coordinator.state.Advance(operation, PhaseFeeding, time.Now())
 }
 
@@ -85,13 +90,20 @@ func (coordinator *Coordinator) Cancel(operation model.OperationID, now time.Tim
 	coordinator.mu.Lock()
 	cancel := coordinator.cancel
 	done := coordinator.done
+	coordinator.cancel = nil
+	coordinator.done = nil
 	coordinator.mu.Unlock()
-	if err := coordinator.state.Advance(operation, PhaseCancelled, now); err != nil {
-		return err
+	if cancel != nil {
+		cancel()
 	}
-	_ = cancel
-	_ = done
-	return nil
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(workerStopTimeout):
+			return fmt.Errorf("splice worker did not stop")
+		}
+	}
+	return coordinator.state.Advance(operation, PhaseCancelled, now)
 }
 
 func (coordinator *Coordinator) Activity() int64 {
