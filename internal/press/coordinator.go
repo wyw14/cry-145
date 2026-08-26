@@ -31,6 +31,10 @@ func (coordinator *Coordinator) BeginStop(job model.Job, epoch uint64, now time.
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
 	coordinator.stopCommand = model.NewCommand(job, epoch, model.CommandStop, now)
+	// A new stop command starts a fresh round: drop acknowledgements from any
+	// prior command so they cannot be mistaken for proof that this round's
+	// rotary units have reached zero speed.
+	coordinator.stopProof = map[string]model.Acknowledgement{}
 	return coordinator.stopCommand
 }
 
@@ -56,9 +60,12 @@ func (coordinator *Coordinator) CanSplice() bool {
 	if !coordinator.stopCommand.Operation.Valid() {
 		return false
 	}
+	// Only acknowledgements that belong to the current stop command count.
+	// Without this guard a proof from an earlier command survives a retry and
+	// lets the splice interlock read "stopped" while the drum is still turning.
 	for _, unit := range coordinator.controller.Names() {
 		proof, ok := coordinator.stopProof[unit]
-		if !ok || proof.Value != 0 {
+		if !ok || proof.Value != 0 || proof.Operation != coordinator.stopCommand.Operation || proof.Epoch != coordinator.stopCommand.Epoch {
 			return false
 		}
 	}
