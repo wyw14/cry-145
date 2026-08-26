@@ -42,14 +42,14 @@ func (coordinator *Coordinator) SwitchColor(next string) (Transition, error) {
 	if coordinator.active == "" || next == "" || next == coordinator.active {
 		return transition, fmt.Errorf("ink color transition is invalid")
 	}
-	if err := coordinator.circuit.Open(next); err != nil {
-		return transition, err
-	}
-	transition.Opened = true
 	if err := coordinator.circuit.Drain(coordinator.active); err != nil {
 		return transition, err
 	}
 	transition.Drained = true
+	if err := coordinator.circuit.Open(next); err != nil {
+		return transition, err
+	}
+	transition.Opened = true
 	coordinator.active = next
 	return transition, nil
 }
